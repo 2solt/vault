@@ -53,29 +53,29 @@ func Backend(ctx context.Context, conf *logical.BackendConfig) (logical.Backend,
 	raw, err := bplugin.NewBackend(ctx, name, pluginType, sys, conf, false)
 	if err != nil {
 		return nil, err
-	} else {
-		b.Backend = raw
-		b.config = conf
-		b.loaded = true
-
-		return &b, nil
 	}
-	err = raw.Setup(ctx, conf)
-	if err != nil {
-		raw.Cleanup(ctx)
-		return nil, err
-	}
-	// Get SpecialPaths and BackendType
-	paths := raw.SpecialPaths()
-	btype := raw.Type()
 
 	// HACK: Cast to BackendPluginClient
 	if bpc, ok := raw.(*bplugin.BackendPluginClient); ok {
 		if !bpc.AutoMTLSSupported() {
 			// Cleanup meta plugin backend
-			raw.Cleanup(ctx)
+			defer raw.Cleanup(ctx)
+
+			err = raw.Setup(ctx, conf)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			b.Backend = raw
+			b.config = conf
+			b.loaded = true
+
+			return &b, nil
 		}
 	}
+	// Get SpecialPaths and BackendType
+	paths := raw.SpecialPaths()
+	btype := raw.Type()
 
 	// Initialize b.Backend with dummy backend since plugin
 	// backends will need to be lazy loaded.
