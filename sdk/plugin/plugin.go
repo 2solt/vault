@@ -24,8 +24,7 @@ type BackendPluginClient struct {
 	logical.Backend
 }
 
-// AutoMTLSSupported inspects the go-plugin client's negotiated version. This
-// allows us to determine if a given client supports AutoMTLS
+// AutoMTLSSupported returns true if a given client supports AutoMTLS
 func (b *BackendPluginClient) AutoMTLSSupported() bool {
 	return b.autoMTLSSupported
 }
