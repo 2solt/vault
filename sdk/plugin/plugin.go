@@ -17,7 +17,8 @@ import (
 // that also contains its plugin.Client instance. It's primarily
 // used to cleanly kill the client on Cleanup()
 type BackendPluginClient struct {
-	client *plugin.Client
+	autoMTLSSupported bool
+	client            *plugin.Client
 	sync.Mutex
 
 	logical.Backend
@@ -26,7 +27,7 @@ type BackendPluginClient struct {
 // AutoMTLSSupported inspects the go-plugin client's negotiated version. This
 // allows us to determine if a given client supports AutoMTLS
 func (b *BackendPluginClient) AutoMTLSSupported() bool {
-	return b.client.NegotiatedVersion() >= pluginutil.BackendPluginAutoMTLSMinVersion
+	return b.autoMTLSSupported
 }
 
 // Cleanup calls the RPC client's Cleanup() func and also calls
@@ -40,7 +41,7 @@ func (b *BackendPluginClient) Cleanup(ctx context.Context) {
 // external plugins, or a concrete implementation of the backend if it is a builtin backend.
 // The backend is returned as a logical.Backend interface. The isMetadataMode param determines whether
 // the plugin should run in metadata mode.
-func NewBackend(ctx context.Context, pluginName string, pluginType consts.PluginType, sys pluginutil.LookRunnerUtil, conf *logical.BackendConfig, isMetadataMode bool, autoMTLS bool) (logical.Backend, error) {
+func NewBackend(ctx context.Context, pluginName string, pluginType consts.PluginType, sys pluginutil.LookRunnerUtil, conf *logical.BackendConfig, isMetadataMode bool) (logical.Backend, error) {
 	// Look for plugin in the plugin catalog
 	pluginRunner, err := sys.LookupPlugin(ctx, pluginName, pluginType)
 	if err != nil {
@@ -70,7 +71,6 @@ func NewBackend(ctx context.Context, pluginName string, pluginType consts.Plugin
 			PluginType:     pluginType,
 			Logger:         conf.Logger.Named(pluginName),
 			IsMetadataMode: isMetadataMode,
-			AutoMTLS:       autoMTLS,
 			Wrapper:        sys,
 		}
 		// create a backendPluginClient instance
@@ -84,22 +84,8 @@ func NewBackend(ctx context.Context, pluginName string, pluginType consts.Plugin
 }
 
 func NewPluginClient(ctx context.Context, pluginRunner *pluginutil.PluginRunner, config pluginutil.PluginClientConfig) (logical.Backend, error) {
-	// pluginMap is the map of plugins we can dispense.
+	// pluginSet is the map of plugins we can dispense.
 	pluginSet := map[int]plugin.PluginSet{
-		// Version 3 used to supports both protocols. We want to keep it around
-		// since it's possible old plugins built against this version will still
-		// work with gRPC. There is currently no difference between version 3
-		// and version 4.
-		3: {
-			"backend": &GRPCBackendPlugin{
-				MetadataMode: config.IsMetadataMode,
-			},
-		},
-		4: {
-			"backend": &GRPCBackendPlugin{
-				MetadataMode: config.IsMetadataMode,
-			},
-		},
 		5: {
 			"backend": &GRPCBackendPlugin{
 				MetadataMode:      false,
@@ -108,23 +94,51 @@ func NewPluginClient(ctx context.Context, pluginRunner *pluginutil.PluginRunner,
 		},
 	}
 
+	var autoMTLS bool
 	var client *plugin.Client
 	var err error
-	if config.IsMetadataMode {
-		client, err = pluginRunner.RunMetadataMode(ctx, config.Wrapper, pluginSet, handshakeConfig, []string{}, config.Logger)
-	} else if config.AutoMTLS {
-		client, err = pluginRunner.RunAutoMTLS(ctx, config.Wrapper, pluginSet, handshakeConfig, []string{}, config.Logger)
-	} else {
-		client, err = pluginRunner.Run(ctx, config.Wrapper, pluginSet, handshakeConfig, []string{}, config.Logger)
-	}
+	client, err = pluginRunner.RunAutoMTLS(ctx, config.Wrapper, pluginSet, handshakeConfig, []string{}, config.Logger)
 	if err != nil {
 		return nil, err
 	}
 
+	var rpcClient plugin.ClientProtocol
 	// Connect via RPC
-	rpcClient, err := client.Client()
+	rpcClient, err = client.Client()
 	if err != nil {
-		return nil, err
+		pluginSet = map[int]plugin.PluginSet{
+			// Version 3 used to supports both protocols. We want to keep it around
+			// since it's possible old plugins built against this version will still
+			// work with gRPC. There is currently no difference between version 3
+			// and version 4.
+			3: {
+				"backend": &GRPCBackendPlugin{
+					MetadataMode: config.IsMetadataMode,
+				},
+			},
+			4: {
+				"backend": &GRPCBackendPlugin{
+					MetadataMode: config.IsMetadataMode,
+				},
+			},
+		}
+
+		if config.IsMetadataMode {
+			client, err = pluginRunner.RunMetadataMode(ctx, config.Wrapper, pluginSet, handshakeConfig, []string{}, config.Logger)
+		} else {
+			client, err = pluginRunner.Run(ctx, config.Wrapper, pluginSet, handshakeConfig, []string{}, config.Logger)
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		// Connect via RPC
+		rpcClient, err = client.Client()
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		autoMTLS = true
 	}
 
 	// Request the plugin
@@ -154,8 +168,9 @@ func NewPluginClient(ctx context.Context, pluginRunner *pluginutil.PluginRunner,
 	}
 
 	return &BackendPluginClient{
-		client:  client,
-		Backend: backend,
+		autoMTLSSupported: autoMTLS,
+		client:            client,
+		Backend:           backend,
 	}, nil
 }
 

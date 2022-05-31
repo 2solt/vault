@@ -50,18 +50,13 @@ func Backend(ctx context.Context, conf *logical.BackendConfig) (logical.Backend,
 	sys := conf.System
 
 	// NewBackend with isMetadataMode set to false
-	raw, err := bplugin.NewBackend(ctx, name, pluginType, sys, conf, false, true)
+	raw, err := bplugin.NewBackend(ctx, name, pluginType, sys, conf, false)
 	if err != nil {
-		// NewBackend with isMetadataMode set to true
-		raw, err = bplugin.NewBackend(ctx, name, pluginType, sys, conf, true, false)
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	} else {
 		b.Backend = raw
 		b.config = conf
 		b.loaded = true
-		b.autoMTLSSupported = true
 
 		return &b, nil
 	}
@@ -99,8 +94,7 @@ type PluginBackend struct {
 	logical.Backend
 	sync.RWMutex
 
-	autoMTLSSupported bool
-	config            *logical.BackendConfig
+	config *logical.BackendConfig
 
 	// Used to detect if we already reloaded
 	canary string
@@ -120,7 +114,7 @@ func (b *PluginBackend) startBackend(ctx context.Context, storage logical.Storag
 	// Ensure proper cleanup of the backend (i.e. call client.Kill())
 	b.Backend.Cleanup(ctx)
 
-	nb, err := bplugin.NewBackend(ctx, pluginName, pluginType, b.config.System, b.config, false, b.autoMTLSSupported)
+	nb, err := bplugin.NewBackend(ctx, pluginName, pluginType, b.config.System, b.config, false)
 	if err != nil {
 		return err
 	}
